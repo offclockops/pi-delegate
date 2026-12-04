@@ -8,7 +8,7 @@ import { dispatch as realDispatch } from "./dispatch.mjs";
 import { createRegistry } from "./registry.mjs";
 import { serve } from "./stdio-server.mjs";
 import { LAST_MESSAGE_LIMIT, formatVerdict, assistantText, writtenPaths, progressSummary, collapseRepeats } from "./verdict.mjs";
-import { loadConfig, loadPiDefaults, isDrafterModel } from "./config.mjs";
+import { createConfigReader, loadConfig, loadPiDefaults, isDrafterModel } from "./config.mjs";
 import { formatToolCalls, formatLastN, capped } from "./transcript.mjs";
 import { findCompletion, formatRecovered, unknownSessionMessage } from "./recover.mjs";
 import { createNotifier } from "./notifier.mjs";
@@ -254,7 +254,7 @@ export function createToolHandlers({
   // a copy read once at start kept sending the old model until the session restarted.
   config: fixedConfig = null,
   piDefaults: fixedPiDefaults = null,
-  loadConfigFn = loadConfig,
+  loadConfigFn = createConfigReader(),
   loadPiDefaultsFn = loadPiDefaults,
   notifier = null,
   intercom = null,

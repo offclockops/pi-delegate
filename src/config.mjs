@@ -98,12 +98,19 @@ export function piModelsPath() {
 // SessionStart hook or the MCP server — that is precisely the moment it most needs to
 // stay up and say "you have not configured this yet".
 function loadJsonObject(file) {
-  if (!existsSync(file)) return {};
+  return readJsonObject(file).value;
+}
+
+// The same read, which also says whether a file that exists failed to parse.
+function readJsonObject(file) {
+  if (!existsSync(file)) return { invalid: false, value: {} };
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8"));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? { invalid: false, value: parsed }
+      : { invalid: true, value: {} };
   } catch {
-    return {};
+    return { invalid: true, value: {} };
   }
 }
 
@@ -140,7 +147,25 @@ function intercomSettings(value) {
 }
 
 export function loadConfig(file = configPath()) {
-  const raw = loadJsonObject(file);
+  return configFromObject(loadJsonObject(file));
+}
+
+// loadConfig for a long-running reader, such as the MCP server that reads the file on each
+// dispatch. A file that exists but does not parse (a write in progress, or a hand edit with
+// a syntax error) gives the last config that parsed, not the defaults, so one dispatch does
+// not silently lose its model. A missing file still gives the defaults.
+export function createConfigReader(file = configPath()) {
+  let lastGood = null;
+  return () => {
+    const { invalid, value } = readJsonObject(file);
+    if (invalid && lastGood) return lastGood;
+    const config = configFromObject(value);
+    if (!invalid) lastGood = config;
+    return config;
+  };
+}
+
+function configFromObject(raw) {
   const timeout = Number(raw.timeout_s);
   const thinking = optionalString(raw, "thinking", PLUGIN_DEFAULTS.thinking);
   return {

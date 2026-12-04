@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  configPath, piSettingsPath, loadConfig, saveConfig, loadPiDefaults,
+  configPath, piSettingsPath, loadConfig, saveConfig, loadPiDefaults, createConfigReader,
   resolveModelSelection, isDrafterModel, DEFAULTS, PLUGIN_DEFAULTS, DEFAULT_TIMEOUT_S,
 } from "../src/config.mjs";
 
@@ -157,4 +157,25 @@ test("isDrafterModel is case-insensitive", () => {
 test("isDrafterModel lets everything through with an empty pattern list or an unknown model", () => {
   assert.equal(isDrafterModel("Qwen3.6-27B-DFlash-draft", []), false);
   assert.equal(isDrafterModel(null, DEFAULTS.drafter_patterns), false);
+});
+
+test("createConfigReader keeps the last config that parsed while the file is invalid", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-cfg-reader-"));
+  const file = join(dir, "config.json");
+  const read = createConfigReader(file);
+  writeFileSync(file, JSON.stringify({ provider: "router", model: "good-model" }));
+  assert.equal(read().model, "good-model");
+  writeFileSync(file, '{"provider": "router", "mod');
+  assert.equal(read().model, "good-model");
+  writeFileSync(file, JSON.stringify({ provider: "router", model: "next-model" }));
+  assert.equal(read().model, "next-model");
+  rmSync(file);
+  assert.equal(read().model, DEFAULTS.model);
+});
+
+test("createConfigReader gives the defaults for an invalid file it never read before", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-cfg-reader-"));
+  const file = join(dir, "config.json");
+  writeFileSync(file, "[1, 2]");
+  assert.equal(createConfigReader(file)().model, DEFAULTS.model);
 });

@@ -24,10 +24,13 @@ dispatches while interactive pi uses something else), write
 Every field is optional. Resolution order is **`pi_dispatch` call arguments → this file → pi's
 own defaults**.
 
-Each `pi_dispatch` reads this file and `~/.pi/agent/settings.json` again, so a changed model
-applies to the next dispatch of a running Claude Code session, with no restart. The `intercom`
-settings are read once, when the server starts. A pi session that is already running keeps the
-model it started with.
+Each `pi_dispatch` reads this file and `~/.pi/agent/settings.json` again, so a change to any
+field except `intercom` applies to the next dispatch of a running Claude Code session, with no
+restart. A dispatch that resumes a session (`resume_session_id`) also uses the current file, so
+the conversation moves to a changed model. A pi process that is already running keeps the model
+it started with. The `intercom` settings are read once, when the server starts. If the file
+exists but does not parse, for example while it is being written, a dispatch uses the last
+version that parsed.
 
 ## Overriding one dispatch
 
