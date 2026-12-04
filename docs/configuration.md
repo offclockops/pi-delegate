@@ -24,13 +24,17 @@ dispatches while interactive pi uses something else), write
 Every field is optional. Resolution order is **`pi_dispatch` call arguments → this file → pi's
 own defaults**.
 
-Each `pi_dispatch` reads this file and `~/.pi/agent/settings.json` again, so a change to any
-field except `intercom` applies to the next dispatch of a running Claude Code session, with no
-restart. A dispatch that resumes a session (`resume_session_id`) also uses the current file, so
-the conversation moves to a changed model. A pi process that is already running keeps the model
-it started with. The `intercom` settings are read once, when the server starts. If the file
-exists but does not parse, for example while it is being written, a dispatch uses the last
-version that parsed.
+Each `pi_dispatch` reads this file and `~/.pi/agent/settings.json` again, so a change applies
+to the next dispatch of a running Claude Code session, with no restart. Two settings are
+exceptions: `intercom` is read once, when the server starts, and `arena_refresh` is read by the
+SessionStart hook. A dispatch that resumes a session (`resume_session_id`) also uses the current
+file, so a conversation moves to a model that the file now names. A pi process that is already
+running keeps the model it started with.
+
+If the file exists but does not parse, for example while it is being written, a dispatch of the
+MCP server uses the last version that this server read and parsed, or the defaults if there is
+none. The dispatch reply then starts with a `Note:` line that says so. `bin/pi-dispatch` reads
+the file once per run, so it gets the defaults.
 
 ## Overriding one dispatch
 

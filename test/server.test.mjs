@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRegistry } from "../src/registry.mjs";
 import { createToolHandlers, TOOL_DEFINITIONS } from "../src/server.mjs";
-import { DEFAULTS, loadConfig } from "../src/config.mjs";
+import { DEFAULTS, createConfigReader, loadConfig } from "../src/config.mjs";
 
 // Tests supply their own config and piDefaults: results must not depend on whatever
 // ~/.claude/pi-delegate/config.json or ~/.pi/agent/settings.json happens to exist on this
@@ -770,4 +770,27 @@ test("a config passed in stays fixed for every dispatch", async () => {
   await handlers.pi_dispatch({ prompt: "two", cwd: "/tmp", mode: "sync" });
   assert.deepEqual(seen, ["fixed-model", "fixed-model"]);
   assert.equal(loads, 0);
+});
+
+test("a dispatch that falls back from a config file that does not parse says so in its reply", async () => {
+  const configFile = tmpFile("config.json");
+  writeFileSync(configFile, JSON.stringify({ provider: "router", model: "good-model" }));
+  const seen = [];
+  const handlers = createToolHandlers({
+    registry: createRegistry(),
+    dispatchFn: async (args) => {
+      seen.push(args.config.model);
+      return fakeDispatch()(args);
+    },
+    eventsLogPath: tmpFile("events.log"),
+    gitDiffStatFn: () => "",
+    loadConfigFn: createConfigReader(configFile),
+    loadPiDefaultsFn: () => NO_PI_DEFAULTS,
+  });
+  const first = await handlers.pi_dispatch({ prompt: "one", cwd: "/tmp", mode: "sync" });
+  assert.ok(!first.content[0].text.startsWith("Note:"));
+  writeFileSync(configFile, '{"model": "new-mod');
+  const second = await handlers.pi_dispatch({ prompt: "two", cwd: "/tmp", mode: "async" });
+  assert.match(second.content[0].text, /^Note: .*config\.json does not parse; this dispatch uses the last version that parsed\./);
+  assert.deepEqual(seen, ["good-model", "good-model"]);
 });

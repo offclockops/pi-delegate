@@ -154,15 +154,23 @@ export function loadConfig(file = configPath()) {
 // dispatch. A file that exists but does not parse (a write in progress, or a hand edit with
 // a syntax error) gives the last config that parsed, not the defaults, so one dispatch does
 // not silently lose its model. A missing file still gives the defaults.
+// After each call, `read.notice` is null, or one line that says the file did not parse and
+// what the call returned instead, for the caller to show: a silent fallback would hide a
+// broken edit behind the old model.
 export function createConfigReader(file = configPath()) {
   let lastGood = null;
-  return () => {
+  const read = () => {
     const { invalid, value } = readJsonObject(file);
+    read.notice = invalid
+      ? `${file} does not parse; this dispatch uses ${lastGood ? "the last version that parsed" : "the defaults"}.`
+      : null;
     if (invalid && lastGood) return lastGood;
     const config = configFromObject(value);
     if (!invalid) lastGood = config;
     return config;
   };
+  read.notice = null;
+  return read;
 }
 
 function configFromObject(raw) {

@@ -358,6 +358,7 @@ export function createToolHandlers({
       }
       if (hasTaskFile && !existsSync(task_file)) return text(`Task book does not exist: ${task_file}`, true);
       const config = fixedConfig ?? loadConfigFn();
+      const configNotice = !fixedConfig && loadConfigFn.notice ? `Note: ${loadConfigFn.notice}\n` : "";
       const piDefaults = fixedPiDefaults ?? loadPiDefaultsFn();
       // Three-layer resolution: call arguments -> config.json -> pi's own defaults (no
       // flag emitted). When neither layer supplies one, effectiveModel is null, meaning
@@ -445,7 +446,7 @@ export function createToolHandlers({
       } catch (error) {
         const verdict = failedVerdict(sessionId, error);
         registry.update(sessionId, { verdict });
-        return text(formatVerdict(verdict), true);
+        return text(configNotice + formatVerdict(verdict), true);
       }
       registry.update(sessionId, { handle, done });
 
@@ -465,6 +466,7 @@ export function createToolHandlers({
       if (mode === "async") {
         const watching = notifier?.watcherCount() ?? 0;
         return text(
+          configNotice +
           `Dispatched (async). session_id: ${sessionId}\n` +
           "Get on with your own work. **pi_status is the reliable way to know where this stands** — it is " +
           "cheap, safe to poll, and warns if pi starts rewriting the same file. " +
@@ -477,7 +479,7 @@ export function createToolHandlers({
               "headless run.)"),
         );
       }
-      return text(formatVerdict(await settled));
+      return text(configNotice + formatVerdict(await settled));
     },
 
     // Fields aligned with spec §5: {status, elapsed_s, current_tool, files_touched}.
