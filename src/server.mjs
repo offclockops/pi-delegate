@@ -249,8 +249,13 @@ export function createToolHandlers({
   dispatchFn = realDispatch,
   eventsLogPath: logPath = sessionEventsLogPath(),
   gitDiffStatFn = realGitDiffStat,
-  config = loadConfig(),
-  piDefaults = loadPiDefaults(),
+  // A config or piDefaults passed in stays fixed (tests). Otherwise each pi_dispatch reads
+  // both files again: a model switch rewrites config.json while sessions keep running, and
+  // a copy read once at start kept sending the old model until the session restarted.
+  config: fixedConfig = null,
+  piDefaults: fixedPiDefaults = null,
+  loadConfigFn = loadConfig,
+  loadPiDefaultsFn = loadPiDefaults,
   notifier = null,
   intercom = null,
 } = {}) {
@@ -352,6 +357,8 @@ export function createToolHandlers({
         return text("prompt must be a non-empty string.", true);
       }
       if (hasTaskFile && !existsSync(task_file)) return text(`Task book does not exist: ${task_file}`, true);
+      const config = fixedConfig ?? loadConfigFn();
+      const piDefaults = fixedPiDefaults ?? loadPiDefaultsFn();
       // Three-layer resolution: call arguments -> config.json -> pi's own defaults (no
       // flag emitted). When neither layer supplies one, effectiveModel is null, meaning
       // "let pi decide" — a normal state, not an error. The co-pilot guard only has

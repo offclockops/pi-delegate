@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRegistry } from "../src/registry.mjs";
 import { createToolHandlers, TOOL_DEFINITIONS } from "../src/server.mjs";
-import { DEFAULTS } from "../src/config.mjs";
+import { DEFAULTS, loadConfig } from "../src/config.mjs";
 
 // Tests supply their own config and piDefaults: results must not depend on whatever
 // ~/.claude/pi-delegate/config.json or ~/.pi/agent/settings.json happens to exist on this
@@ -723,4 +723,51 @@ test("while the spawn is pending, pi_steer / pi_abort / pi_transcript return a r
 
   releaseSpawn();
   await pending;
+});
+
+// A model switch rewrites config.json while Claude Code sessions keep running. The server
+// used to read the file once at start, so an open session kept sending the old model and
+// the router answered 400 until the session restarted.
+test("each dispatch reads config.json again, so a changed model applies without a restart", async () => {
+  const task = tmpFile("TASK.md");
+  writeFileSync(task, "Modify a.ts");
+  const configFile = tmpFile("config.json");
+  writeFileSync(configFile, JSON.stringify({ provider: "router", model: "old-model" }));
+  const seen = [];
+  const handlers = createToolHandlers({
+    registry: createRegistry(),
+    dispatchFn: async (args) => {
+      seen.push(args.config.model);
+      return fakeDispatch()(args);
+    },
+    eventsLogPath: tmpFile("events.log"),
+    gitDiffStatFn: () => "",
+    loadConfigFn: () => loadConfig(configFile),
+    loadPiDefaultsFn: () => NO_PI_DEFAULTS,
+  });
+  await handlers.pi_dispatch({ prompt: "one", cwd: "/tmp", mode: "sync" });
+  writeFileSync(configFile, JSON.stringify({ provider: "router", model: "new-model" }));
+  await handlers.pi_dispatch({ prompt: "two", cwd: "/tmp", mode: "sync" });
+  assert.deepEqual(seen, ["old-model", "new-model"]);
+});
+
+test("a config passed in stays fixed for every dispatch", async () => {
+  let loads = 0;
+  const seen = [];
+  const handlers = createToolHandlers({
+    registry: createRegistry(),
+    dispatchFn: async (args) => {
+      seen.push(args.config.model);
+      return fakeDispatch()(args);
+    },
+    eventsLogPath: tmpFile("events.log"),
+    gitDiffStatFn: () => "",
+    config: { ...CONFIG, model: "fixed-model" },
+    piDefaults: NO_PI_DEFAULTS,
+    loadConfigFn: () => { loads += 1; return { ...CONFIG, model: "file-model" }; },
+  });
+  await handlers.pi_dispatch({ prompt: "one", cwd: "/tmp", mode: "sync" });
+  await handlers.pi_dispatch({ prompt: "two", cwd: "/tmp", mode: "sync" });
+  assert.deepEqual(seen, ["fixed-model", "fixed-model"]);
+  assert.equal(loads, 0);
 });
