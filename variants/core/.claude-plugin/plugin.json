@@ -1,6 +1,6 @@
 {
   "name": "pi-delegate-core",
-  "version": "0.16.0",
+  "version": "0.16.1",
   "description": "The pi-delegate MCP server, completion monitor, and the /pi-pool command: no discipline skills and no hooks",
   "license": "MIT",
   "author": {
