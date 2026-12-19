@@ -100,6 +100,13 @@ away. Every inbound message reaches the session through the same notification ch
 dispatch, so it needs the monitor, which runs in interactive sessions only. Whether an idle pi window
 wakes on a message is pi-intercom's `inboundTrigger` setting on the pi side.
 
+Claude Code cuts a notification at 500 characters per line and at 3,000 per batch (measured on
+2.1.353). A message above either limit, or one with attachments, therefore arrives as a preview
+that names its id. `pi_intercom` with `action: "read"` and that `id` returns the whole message with
+its attachments. Without `id` it lists the held messages, newest first: use that when a burst of
+messages was cut as one batch. The server holds the last 100 messages in memory, so
+`/reload-plugins` drops them.
+
 `pi_intercom` with `action: "pool"` moves this session into a pi-intercom pool (routing scope):
 the session then sees and messages only sessions in the same pool. Give `name`, or omit it for a
 generated `pool-xxxx`; `default` leaves the pool. The result carries the `/intercom-pool <pool>`

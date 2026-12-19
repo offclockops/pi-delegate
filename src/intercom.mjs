@@ -19,6 +19,14 @@ const RETRY_FIRST_MS = 2_000;
 const RETRY_MAX_MS = 30_000;
 const DEFAULT_ACK_TIMEOUT_S = 60;
 
+// Claude Code cuts a monitor event at 500 characters per line and at 3,000 per batch of lines
+// within 200 ms, then adds "...(truncated)" (measured on 2.1.353; not documented). A message
+// above either limit goes out as a preview; `read` returns all of it.
+const EVENT_LINE_MAX = 500;
+const EVENT_MAX = 3_000;
+const PREVIEW_CHARS = 400;
+const HELD_MESSAGES = 100;
+
 // The default name must survive /reload-plugins: pi windows keep sending to it. The MCP
 // server gets a fresh CLAUDE_CODE_SESSION_ID on every reload (src/events-log.mjs), so the
 // name comes from the same reload-stable session key the notifier uses.
@@ -76,6 +84,9 @@ export function createIntercom({
   // One pending deadline per send: { to, messageId, seconds, timer }.
   const deadlines = new Set();
 
+  // The last inbound messages by id, oldest first: { header, sender, body }.
+  const held = new Map();
+
   // The broker's own target rules (pi-intercom broker.ts): a name matches without regard to
   // case, an id matches in full or by prefix.
   function matchesTarget(target, session) {
@@ -92,7 +103,24 @@ export function createIntercom({
     const sender = from?.name || short(from?.id) || "unknown";
     const reply = message?.replyTo ? ` replyTo=${message.replyTo}` : "";
     const ask = message?.expectsReply ? " ask (answer with replyTo)" : "";
-    announce(`intercom from ${sender} (${short(from?.id)}) msg=${message?.id}${reply}${ask}:\n${message?.content?.text ?? ""}`);
+    const header = `intercom from ${sender} (${short(from?.id)}) msg=${message?.id}${reply}${ask}`;
+    const text = message?.content?.text ?? "";
+    const attachments = message?.content?.attachments ?? [];
+    const body = [text, ...attachments.map((a) => `--- ${a.type}: ${a.name}\n${a.content}`)].join("\n\n");
+    held.delete(message?.id);
+    held.set(message?.id, { header, sender, body });
+    if (held.size > HELD_MESSAGES) held.delete(held.keys().next().value);
+
+    const whole = `${header}:\n${text}`;
+    const fits = whole.length <= EVENT_MAX && whole.split("\n").every((line) => line.length <= EVENT_LINE_MAX);
+    if (fits && !attachments.length) return announce(whole);
+    const shown = text.slice(0, PREVIEW_CHARS);
+    const notes = [
+      ...(shown === text ? [] : [`first ${shown.length} of ${text.length} chars`]),
+      ...(attachments.length ? [`${attachments.length} attachment${attachments.length > 1 ? "s" : ""} not shown`] : []),
+    ];
+    // The note stands before the text, so a cut takes text and not the note.
+    announce(`${header} (${notes.join(", ")}; pi_intercom action=read id=${message?.id} returns all of it):\n${shown}`);
   }
 
   function scheduleRetry() {
@@ -276,6 +304,19 @@ export function createIntercom({
     },
 
     list,
+
+    // Works while the broker is away: the messages are already here.
+    async read({ id } = {}) {
+      if (!enabled) return notConfigured;
+      if (!id) {
+        return { ok: true, messages: [...held].reverse().map(([key, m]) => ({ id: key, from: m.sender, chars: m.body.length })) };
+      }
+      const m = held.get(id);
+      if (!m) {
+        return { ok: false, error: `no message ${id}: this server holds the last ${HELD_MESSAGES} since it started, and /reload-plugins restarts it. Ask the sender to resend.` };
+      }
+      return { ok: true, text: `${m.header}:\n${m.body}` };
+    },
 
     // Switches run one at a time.
     pool(args) {
