@@ -114,12 +114,12 @@ export function createIntercom({
     const whole = `${header}:\n${text}`;
     const fits = whole.length <= EVENT_MAX && whole.split("\n").every((line) => line.length <= EVENT_LINE_MAX);
     if (fits && !attachments.length) return announce(whole);
-    const shown = fits ? text : text.slice(0, PREVIEW_CHARS);
+    const shown = text.slice(0, PREVIEW_CHARS);
     const notes = [
-      ...(fits ? [] : [`first ${shown.length} of ${text.length} chars`]),
+      ...(shown === text ? [] : [`first ${shown.length} of ${text.length} chars`]),
       ...(attachments.length ? [`${attachments.length} attachment${attachments.length > 1 ? "s" : ""} not shown`] : []),
     ];
-    // The note stands before the text, so no cut can remove it.
+    // The note stands before the text, so a cut takes text and not the note.
     announce(`${header} (${notes.join(", ")}; pi_intercom action=read id=${message?.id} returns all of it):\n${shown}`);
   }
 

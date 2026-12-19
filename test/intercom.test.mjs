@@ -147,6 +147,28 @@ test("many short lines above the batch cap also give a preview", async () => {
   assert.ok((await intercom.read({ id: "m1" })).text.endsWith(body));
 });
 
+test("the preview starts just above the line cap and the batch cap, not below", async () => {
+  const { intercom, client, lines } = setup();
+  await intercom.start();
+  const event = (text) => { client.emit("message", peer, { id: "m1", content: { text } }); return lines.at(-1); };
+  const header = "intercom from pi-1 (01a20ddf) msg=m1:\n";
+  const atBatchCap = "ы".repeat(99).concat("\n").repeat(30).slice(0, 3_000 - header.length);
+
+  assert.equal(event("ы".repeat(500)), header + "ы".repeat(500));
+  assert.match(event("ы".repeat(501)), /first 400 of 501 chars/);
+  assert.equal(event(atBatchCap), header + atBatchCap);
+  assert.match(event(`${atBatchCap}ы`), /first 400 of \d+ chars/);
+});
+
+test("the note for attachments does not push a long text over the cap", async () => {
+  const { intercom, client, lines } = setup();
+  await intercom.start();
+  const body = "ы".repeat(99).concat("\n").repeat(29);
+  client.emit("message", peer, { id: "m1", content: { text: body, attachments: [{ type: "file", name: "a", content: "b" }] } });
+  assert.ok(lines[0].length <= 3_000, `the event has ${lines[0].length} chars`);
+  assert.match(lines[0], /first 400 of 2900 chars, 1 attachment not shown/);
+});
+
 test("read returns attachments, and the event says that there are some", async () => {
   const { intercom, client, lines } = setup();
   await intercom.start();
