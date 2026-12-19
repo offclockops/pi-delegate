@@ -117,6 +117,64 @@ test("an inbound message becomes one notification with sender, id and full text"
   assert.match(lines[0], /^intercom from pi-1 \(01a20ddf\) msg=m1:\n\[V2\] ACK\nsecond line$/);
 });
 
+// Claude Code cuts a monitor event at 500 characters per line and at 3,000 per batch
+// (measured on 2.1.353 with Cyrillic text; it counts characters, not bytes).
+test("a message above the event cap gives a preview that names how to read all of it", async () => {
+  const { intercom, client, lines } = setup();
+  await intercom.start();
+  const body = "Проверка длинного сообщения. ".repeat(400);
+  client.emit("message", peer, { id: "m1", content: { text: body } });
+  const [head, ...rest] = lines[0].split("\n");
+  assert.match(head, /msg=m1/);
+  assert.match(head, new RegExp(`of ${body.length} chars`));
+  assert.match(head, /pi_intercom action=read id=m1/);
+  assert.ok(body.startsWith(rest.join("\n")));
+  assert.ok(lines[0].split("\n").every((l) => l.length <= 500), "a line is above the line cap");
+  assert.ok(lines[0].length < 1_000, `the event has ${lines[0].length} chars`);
+
+  const got = await intercom.read({ id: "m1" });
+  assert.equal(got.ok, true);
+  assert.ok(got.text.endsWith(body), "read did not return the exact text");
+  assert.match(got.text, /^intercom from pi-1 \(01a20ddf\) msg=m1/);
+});
+
+test("many short lines above the batch cap also give a preview", async () => {
+  const { intercom, client, lines } = setup();
+  await intercom.start();
+  const body = Array.from({ length: 60 }, (_, i) => `строка ${i} ${"ы".repeat(60)}`).join("\n");
+  client.emit("message", peer, { id: "m1", content: { text: body } });
+  assert.ok(lines[0].length < 1_000);
+  assert.ok((await intercom.read({ id: "m1" })).text.endsWith(body));
+});
+
+test("read returns attachments, and the event says that there are some", async () => {
+  const { intercom, client, lines } = setup();
+  await intercom.start();
+  client.emit("message", peer, { id: "m1", content: { text: "see file", attachments: [{ type: "file", name: "a.md", content: "тело файла" }] } });
+  assert.match(lines[0], /1 attachment.*action=read id=m1/);
+  assert.match((await intercom.read({ id: "m1" })).text, /see file\n\n--- file: a\.md\nтело файла$/);
+});
+
+// A burst shares one batch, so the cut can hide a whole header with its id.
+test("read without an id lists the held messages, newest first", async () => {
+  const { intercom, client } = setup();
+  await intercom.start();
+  client.emit("message", peer, { id: "m1", content: { text: "one" } });
+  client.emit("message", peer, { id: "m2", content: { text: "второе" } });
+  const got = await intercom.read();
+  assert.deepEqual(got.messages.map((m) => [m.id, m.from, m.chars]), [["m2", "pi-1", 6], ["m1", "pi-1", 3]]);
+});
+
+test("read keeps the last 100 messages and says so for an unknown id", async () => {
+  const { intercom, client } = setup();
+  await intercom.start();
+  for (let i = 0; i <= 100; i += 1) client.emit("message", peer, { id: `m${i}`, content: { text: "x" } });
+  assert.equal((await intercom.read({ id: "m1" })).ok, true);
+  const gone = await intercom.read({ id: "m0" });
+  assert.equal(gone.ok, false);
+  assert.match(gone.error, /last 100.*resend/);
+});
+
 test("an inbound ask is marked as one that waits for a replyTo answer", async () => {
   const { intercom, client, lines } = setup();
   await intercom.start();

@@ -99,6 +99,20 @@ test("pi_intercom routes list and send to the peer and marks failures as errors"
   assert.equal(bad.isError, true);
 });
 
+test("pi_intercom read returns a message as plain text, not as escaped JSON", async () => {
+  const calls = [];
+  const intercom = {
+    enabled: true,
+    read: async (args) => { calls.push(args); return args.id ? { ok: true, text: "первая\nвторая" } : { ok: true, messages: [{ id: "m1" }] }; },
+  };
+  const handlers = createToolHandlers({ intercom });
+  const got = await handlers.pi_intercom({ action: "read", id: "m1" });
+  assert.deepEqual(calls[0], { id: "m1" });
+  assert.equal(got.content[0].text, "первая\nвторая");
+  const listed = await handlers.pi_intercom({ action: "read" });
+  assert.equal(JSON.parse(listed.content[0].text).messages[0].id, "m1");
+});
+
 test("every tool has a non-empty description and an inputSchema", () => {
   for (const tool of TOOL_DEFINITIONS) {
     assert.ok(tool.description?.length > 10, `${tool.name} description is too short`);
