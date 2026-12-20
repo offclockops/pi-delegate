@@ -808,3 +808,12 @@ test("a dispatch that falls back from a config file that does not parse says so 
   assert.match(second.content[0].text, /^Note: .*config\.json does not parse; this dispatch uses the last version that parsed\./);
   assert.deepEqual(seen, ["good-model", "good-model"]);
 });
+
+test("pi_intercom exposes the name action and reports a collision", async () => {
+  const tool = TOOL_DEFINITIONS.find((t) => t.name === "pi_intercom");
+  assert.ok(tool.inputSchema.properties.action.enum.includes("name"));
+  const intercom = { enabled: true, rename: async ({ name }) => ({ ok: false, error: `${name} in use` }) };
+  const result = await createToolHandlers({ intercom }).pi_intercom({ action: "name", name: "writer" });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /writer in use/);
+});
