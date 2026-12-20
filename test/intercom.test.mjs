@@ -4,8 +4,7 @@ import { EventEmitter } from "node:events";
 import { createIntercom, intercomName } from "../src/intercom.mjs";
 import { buildChildEnv } from "../src/child-env.mjs";
 import { loadConfig, saveConfig } from "../src/config.mjs";
-import { readFileSync } from "node:fs";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -95,7 +94,7 @@ test("start registers under the configured name", async () => {
   await intercom.start();
   assert.equal(client.connects.length, 1);
   assert.equal(client.connects[0].name, "claude-test");
-  assert.equal(client.connects[0].status, "idle");
+  assert.equal(client.connects[0].status, "unknown");
 });
 
 test("the default name survives /reload-plugins: it follows the messaging socket, not the session id", () => {
@@ -305,7 +304,7 @@ test("list returns full ids, model, idle time, context, the unnamed flag and the
   client.sessions = [
     { ...peer, status: "thinking", cwd: "/w", model: "m-1", lastActivity: Date.now() - 12_500, contextPct: 41 },
     { id: "ffff0000-1111", name: "subagent-chat-ab", runtimeFallbackAlias: true, status: "idle" },
-    { id: "own", name: "claude-test" },
+    { id: client.sessionId, name: "claude-test" },
   ];
   const result = await intercom.list();
   assert.equal(result.self, "claude-test");
@@ -593,4 +592,246 @@ test("close during a pool switch announces no retry", async () => {
   await joined;
   assert.ok(!lines.some((l) => /retrying/.test(l)), lines.join("\n"));
   assert.equal(timers.count(), 0);
+});
+
+function namedPeer(home, session, socket, sessions = []) {
+  const socketPath = socket && join(home, socket);
+  if (socketPath && !existsSync(socketPath)) writeFileSync(socketPath, "");
+  const client = new FakeClient();
+  client.sessions = sessions;
+  client.updatePresence = ({ name }) => { client.liveName = name; };
+  const lines = [];
+  const intercom = createIntercom({
+    config: { intercom: { ...CONFIG.intercom, name: null } },
+    env: { CLAUDE_CONFIG_DIR: home, CLAUDE_CODE_SESSION_ID: session, CLAUDE_CODE_MESSAGING_SOCKET: socketPath },
+    notifier: { broadcast: (line) => lines.push(line) },
+    clientFactory: async () => client,
+  });
+  return { intercom, client, lines };
+}
+
+test("a name survives a plugin reload and a restart with the same public session id", async () => {
+  const home = mkdtempSync(join(tmpdir(), "peer-"));
+  const a = namedPeer(home, "first", "socket-a");
+  await a.intercom.start();
+  const originalId = a.client.sessionId;
+  assert.equal((await a.intercom.rename({ name: "writer" })).ok, true);
+  assert.equal(a.client.liveName, "writer");
+  assert.equal(a.client.sessionId, originalId);
+  await a.intercom.close();
+  for (const [session, socket] of [["reload", "socket-a"], ["first", "socket-b"], ["reload2", "socket-b"]]) {
+    const { intercom } = namedPeer(home, session, socket);
+    await intercom.start();
+    assert.equal((await intercom.list()).self, "writer");
+    await intercom.close();
+  }
+  for (const other of [namedPeer(home, "other", "other"), namedPeer(mkdtempSync(join(tmpdir(), "peer-")), "first", "socket-a")]) {
+    await other.intercom.start();
+    assert.notEqual((await other.intercom.list()).self, "writer");
+    await other.intercom.close();
+  }
+});
+
+test("a rename refuses live names and ids, and rolls back a race without saving it", async () => {
+  const home = mkdtempSync(join(tmpdir(), "peer-"));
+  const { intercom, client } = namedPeer(home, "first", "socket-a", [peer]);
+  await intercom.start();
+  assert.equal((await intercom.rename({ name: "writer" })).ok, true);
+  for (const name of ["PI-1", peer.id, "", "a\nb", "x".repeat(65)]) {
+    assert.equal((await intercom.rename({ name })).ok, false);
+    assert.equal(client.liveName, "writer");
+  }
+  let calls = 0;
+  client.listSessions = async () => ++calls === 1 ? [] : [peer];
+  const result = await intercom.rename({ name: "pi-1" });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /in use/);
+  assert.equal(client.liveName, "writer");
+  assert.equal((await intercom.list()).self, "writer");
+  await intercom.close();
+  const again = namedPeer(home, "first", "socket-b", [{ ...peer, name: "Writer" }]);
+  await again.intercom.start();
+  assert.notEqual((await again.intercom.list()).self, "writer");
+  assert.match(again.lines.join(" "), /writer.*in use/i);
+  await again.intercom.close();
+});
+
+test("Claude has no activity signal, even from an older peer", async () => {
+  const { intercom, client, lines, timers } = setup();
+  await intercom.start();
+  assert.equal(client.connects[0].status, "unknown");
+  client.sessions = [{ ...peer, model: "claude-code", status: "idle", lastActivity: 10 }];
+  const [other] = (await intercom.list()).sessions;
+  assert.equal(other.status, "unknown");
+  assert.equal(other.idle_s, null);
+  await intercom.send({ to: peer.name, text: "ready?" });
+  await timers.fire(60_000);
+  assert.match(lines[0], /status: unknown/);
+});
+
+test("receipt follows retention and precedes notification, even for a preview", async () => {
+  const { intercom, client, lines } = setup();
+  let retained;
+  const receipts = [];
+  client.sendMessageReceipt = (receipt) => {
+    retained = intercom.read({ id: receipt.messageId });
+    receipts.push([receipt, lines.length]);
+  };
+  await intercom.start();
+  assert.equal(client.connects[0].acknowledgesReceipts, true);
+  const text = "x".repeat(650);
+  client.emit("message", peer, { id: "long", content: { text } });
+  assert.ok((await retained).text.endsWith(text));
+  const [[receipt, before]] = receipts;
+  assert.equal(before, 0);
+  assert.equal(receipt.messageId, "long");
+  assert.equal(receipt.status, "receiver_received");
+  assert.ok(Number.isFinite(receipt.timestamp));
+  assert.equal(lines.length, 1);
+  client.sendMessageReceipt = () => { throw new Error("gone"); };
+  client.emit("message", peer, { id: "short", content: { text: "ok" } });
+  assert.equal(lines.length, 2);
+});
+
+test("send distinguishes a separate receipt, an old receiver and missing proof without resending", async () => {
+  const { intercom, client } = setup();
+  client.sendMessageReceipt = () => {};
+  await intercom.start();
+  let sends = 0;
+  client.send = async (_, options) => {
+    const id = options.messageId ?? `sent-${sends}`;
+    const receipt = (messageId) => client.emit("message_receipt", peer, { messageId, status: "receiver_received", timestamp: Date.now() });
+    sends++;
+    if (sends === 1) receipt(id);
+    if (sends === 2) setImmediate(() => receipt(id));
+    if (sends === 3) receipt("other");
+    if (sends === 4) return { id, delivered: false, delivery: "unknown", code: "E_RECEIPT_TIMEOUT" };
+    return { id, delivered: true, delivery: "socket_delivered" };
+  };
+  const send = () => intercom.send({ to: peer.name, text: "test", expect_reply_s: 0 });
+  assert.equal((await send()).receipt, "receiver_received");
+  assert.equal((await send()).receipt, "receiver_received");
+  assert.equal((await send()).receipt, "unconfirmed");
+  const missing = await send();
+  assert.equal(missing.ok, false);
+  assert.equal(missing.code, "E_RECEIPT_TIMEOUT");
+  assert.equal(missing.receipt, "unconfirmed");
+  assert.equal(sends, 4);
+});
+
+test("a new name set after reload replaces the name for the original session", async () => {
+  const home = mkdtempSync(join(tmpdir(), "peer-"));
+  for (const [id, name] of [["original", "before"], ["reload", "after"]]) {
+    const { intercom } = namedPeer(home, id, "same-socket");
+    await intercom.start();
+    assert.equal((await intercom.rename({ name })).saved, true);
+    await intercom.close();
+  }
+  const { intercom } = namedPeer(home, "original", "new-socket");
+  await intercom.start();
+  assert.equal((await intercom.list()).self, "after");
+  await intercom.close();
+});
+
+test("a fast reply still clears the deadline while send waits for a receipt", async () => {
+  const { intercom, client, timers } = setup();
+  client.sendMessageReceipt = () => {};
+  await intercom.start();
+  client.send = async (_, { messageId }) => {
+    setImmediate(() => {
+      client.emit("message", peer, { id: "reply", content: { text: "answer" } });
+      client.emit("message_receipt", peer, { messageId, status: "receiver_received" });
+    });
+    return { id: messageId, delivered: true, delivery: "socket_delivered" };
+  };
+  assert.equal((await intercom.send({ to: peer.name, text: "hello" })).receipt, "receiver_received");
+  assert.equal(timers.count(), 0);
+});
+
+test("a session without identity keys changes only its live name", async () => {
+  const home = mkdtempSync(join(tmpdir(), "peer-"));
+  const { intercom } = namedPeer(home);
+  await intercom.start();
+  assert.deepEqual(await intercom.rename({ name: "temporary" }), { ok: true, self: "temporary", saved: false });
+  await intercom.close();
+  const next = namedPeer(home);
+  await next.intercom.start();
+  assert.notEqual(next.intercom.name, "temporary");
+  await next.intercom.close();
+});
+
+test("a conflicting generated name also warns and leaves the original peer visible", async () => {
+  const home = mkdtempSync(join(tmpdir(), "peer-"));
+  const original = { ...peer, name: intercomName({}, {}) };
+  const { intercom } = namedPeer(home, undefined, undefined, [original]);
+  await intercom.start();
+  const listed = await intercom.list();
+  assert.match(listed.warning, /already in use/);
+  assert.notEqual(listed.self, original.name);
+  assert.equal(listed.sessions[0].id, original.id);
+  await intercom.close();
+});
+
+test("a reload waits for the previous registration to leave before warning", async () => {
+  const home = mkdtempSync(join(tmpdir(), "peer-"));
+  const first = namedPeer(home, "first", "socket");
+  await first.intercom.start();
+  await first.intercom.rename({ name: "writer" });
+  await first.intercom.close();
+  const { intercom, client, lines } = namedPeer(home, "reload", "socket");
+  let calls = 0;
+  client.listSessions = async () => ++calls === 1 ? [{ ...peer, name: "writer" }] : [];
+  await intercom.start();
+  assert.equal(intercom.name, "writer");
+  assert.deepEqual(lines, []);
+  await intercom.close();
+});
+
+test("a reused socket loses its old name until the public id refreshes the record", async () => {
+  const home = mkdtempSync(join(tmpdir(), "peer-"));
+  const first = namedPeer(home, "first", "socket");
+  await first.intercom.start();
+  await first.intercom.rename({ name: "writer" });
+  await first.intercom.close();
+  const records = join(home, "pi-delegate", "intercom-names");
+  for (const file of readdirSync(records)) utimesSync(join(records, file), 1, 1);
+  utimesSync(join(home, "socket"), 2, 2);
+  const other = namedPeer(home, "other", "socket");
+  await other.intercom.start();
+  assert.notEqual(other.intercom.name, "writer");
+  await other.intercom.close();
+  for (const id of ["first", "reload"]) {
+    const { intercom } = namedPeer(home, id, "socket");
+    await intercom.start();
+    assert.equal(intercom.name, "writer");
+    await intercom.close();
+  }
+});
+
+test("a missing socket leaves only the public id for recovery", async () => {
+  const home = mkdtempSync(join(tmpdir(), "peer-"));
+  const a = namedPeer(home, "first", "socket");
+  await a.intercom.start();
+  await a.intercom.rename({ name: "writer" });
+  await a.intercom.close();
+  const b = namedPeer(home, "other", "socket");
+  const c = namedPeer(home, "first", "socket");
+  unlinkSync(join(home, "socket"));
+  await b.intercom.start();
+  assert.notEqual(b.intercom.name, "writer");
+  await b.intercom.close();
+  await c.intercom.start();
+  assert.equal(c.intercom.name, "writer");
+  await c.intercom.close();
+});
+
+test("receipt failures tell the sender to check with the peer before resending", async () => {
+  const { intercom, client } = setup();
+  await intercom.start();
+  for (const code of ["E_RECEIPT_TIMEOUT", "E_RECEIVER_DISCONNECTED"]) {
+    client.send = async () => ({ id: "sent", delivered: false, delivery: "unknown", code });
+    const result = await intercom.send({ to: peer.name, text: "hello" });
+    assert.equal(result.code, code);
+    assert.match(result.warning, /may have arrived.*ask the peer before resending/i);
+  }
 });

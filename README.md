@@ -126,7 +126,30 @@ counts as existing product code, where the per-project state lives, and where th
 | `pi_result` | Collect the verdict of an async dispatch; `full=true` returns the whole final message |
 | `pi_transcript` | Drill in only when the verdict isn't enough |
 | `pi_stats` | Check token usage |
-| `pi_intercom` | Coordinate independent pi windows over pi-intercom: `list` the roster (full id, model, status, cwd, `idle_s`, `contextPct`, `unnamed`, `child` for a pi-subagents child, and the current `pool`), `send` a message, `read` an inbound message in full by `id` (without `id`: list the held ones), `pool` to join a routing pool (`name` optional; generated when omitted; `default` leaves it; the result carries the `/intercom-pool <pool>` line for pi windows). Inbound messages arrive as notifications, long ones as a preview. Off until configured ([docs/configuration.md](docs/configuration.md#coordinating-independent-pi-sessions)) |
+| `pi_intercom` | Use `list` for the roster, `name` to name this session, `send` to message a peer, `read` to see held messages and `pool` to change routing pools. Off until [configured](docs/configuration.md#coordinating-independent-pi-sessions). |
+
+### Intercom names and receipts
+
+Call `pi_intercom` with `action: "name"` and `name` to choose a name for this session.
+Use 1–64 ASCII letters, digits, dots, underscores or hyphens. A name that matches another
+live name or ID in the pool returns an error. The session keeps its previous name.
+Check `list` for your current name and any warning about restoring it.
+
+The plugin saves the name under the Claude configuration directory. After a restart it
+uses the public session ID or the same messaging socket to recover the name.
+It ignores missing sockets and sockets newer than the saved record. If neither key
+matches, call `name` again. With no usable key, `saved: false` means the name lasts
+only for this running plugin.
+
+`list` shows `unknown` and a null `idle_s` for Claude peers. The plugin has no signal
+for Claude activity. Older running plugins keep their previous behavior until upgraded.
+
+On `send`, `receipt: "receiver_received"` means the receiving plugin got the message.
+It says nothing about whether a person or model read it. `receipt: "unconfirmed"` means
+the sender saw no such event. Older peers can return `socket_delivered` without a receipt.
+If a peer promised a receipt and then timed out or disconnected, the broker reports
+an unknown delivery outcome. Check with the peer before resending. The reply deadline
+still tracks a message back from the peer separately.
 
 ## Consulting pi instead of delegating to it
 

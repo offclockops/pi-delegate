@@ -224,7 +224,8 @@ export const TOOL_DEFINITIONS = [
     name: "pi_intercom",
     description:
       "Coordinate independent pi sessions through pi-intercom's local broker. `list` returns your own " +
-      "session name (put it in each handoff) and the roster with each session's status. `send` delivers " +
+      "session name (put it in each handoff) and the roster with each session's status. " +
+      "`name` sets this session's name. A `receiver_received` receipt confirms plugin receipt only. `send` delivers " +
       "a message; an idle pi session wakes on it. Every inbound message arrives as a notification; a long one " +
       "as a preview. `read` returns a message in full by `id`, or lists the held messages without `id` (use it " +
       "when a notification ends in \"(truncated)\"). " +
@@ -234,9 +235,9 @@ export const TOOL_DEFINITIONS = [
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["list", "send", "read", "pool"] },
+        action: { type: "string", enum: ["list", "send", "read", "pool", "name"] },
         id: { type: "string", description: "read: message id from the notification (`msg=`); omit to list the held messages" },
-        name: { type: "string", description: "pool: pool to join; omit for a generated name; `default` leaves the pool" },
+        name: { type: "string", description: "name: session name (1–64 letters, digits, dots, underscores or hyphens). pool: pool to join, omit to generate, `default` to leave" },
         to: { type: "string", description: "send: target session name, full id, or id prefix" },
         text: { type: "string", description: "send: plain-text message" },
         replyTo: { type: "string", description: "send: answer a pending `ask` by its message id; omit otherwise" },
@@ -590,12 +591,13 @@ export function createToolHandlers({
       }
       let result;
       if (action === "list") result = await intercom.list();
+      else if (action === "name") result = await intercom.rename({ name });
       else if (action === "send") result = await intercom.send({ to, text: body, replyTo, expect_reply_s });
       else if (action === "read") {
         result = await intercom.read({ id });
         if (result.text !== undefined) return text(result.text);
       } else if (action === "pool") result = await intercom.pool({ name });
-      else return text(`Unknown pi_intercom action: ${action}. Use list, send, read or pool.`, true);
+      else return text(`Unknown pi_intercom action: ${action}. Use list, name, send, read or pool.`, true);
       return text(JSON.stringify(result, null, 2), result.ok === false);
     },
 
