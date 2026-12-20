@@ -4,8 +4,7 @@ import { EventEmitter } from "node:events";
 import { createIntercom, intercomName } from "../src/intercom.mjs";
 import { buildChildEnv } from "../src/child-env.mjs";
 import { loadConfig, saveConfig } from "../src/config.mjs";
-import { readFileSync } from "node:fs";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -596,13 +595,15 @@ test("close during a pool switch announces no retry", async () => {
 });
 
 function namedPeer(home, session, socket, sessions = []) {
+  const socketPath = socket && join(home, socket);
+  if (socketPath && !existsSync(socketPath)) writeFileSync(socketPath, "");
   const client = new FakeClient();
   client.sessions = sessions;
   client.updatePresence = ({ name }) => { client.liveName = name; };
   const lines = [];
   const intercom = createIntercom({
     config: { intercom: { ...CONFIG.intercom, name: null } },
-    env: { CLAUDE_CONFIG_DIR: home, CLAUDE_CODE_SESSION_ID: session, CLAUDE_CODE_MESSAGING_SOCKET: socket },
+    env: { CLAUDE_CONFIG_DIR: home, CLAUDE_CODE_SESSION_ID: session, CLAUDE_CODE_MESSAGING_SOCKET: socketPath },
     notifier: { broadcast: (line) => lines.push(line) },
     clientFactory: async () => client,
   });
@@ -769,4 +770,68 @@ test("a conflicting generated name also warns and leaves the original peer visib
   assert.notEqual(listed.self, original.name);
   assert.equal(listed.sessions[0].id, original.id);
   await intercom.close();
+});
+
+test("a reload waits for the previous registration to leave before warning", async () => {
+  const home = mkdtempSync(join(tmpdir(), "peer-"));
+  const first = namedPeer(home, "first", "socket");
+  await first.intercom.start();
+  await first.intercom.rename({ name: "writer" });
+  await first.intercom.close();
+  const { intercom, client, lines } = namedPeer(home, "reload", "socket");
+  let calls = 0;
+  client.listSessions = async () => ++calls === 1 ? [{ ...peer, name: "writer" }] : [];
+  await intercom.start();
+  assert.equal(intercom.name, "writer");
+  assert.deepEqual(lines, []);
+  await intercom.close();
+});
+
+test("a reused socket loses its old name until the public id refreshes the record", async () => {
+  const home = mkdtempSync(join(tmpdir(), "peer-"));
+  const first = namedPeer(home, "first", "socket");
+  await first.intercom.start();
+  await first.intercom.rename({ name: "writer" });
+  await first.intercom.close();
+  const records = join(home, "pi-delegate", "intercom-names");
+  for (const file of readdirSync(records)) utimesSync(join(records, file), 1, 1);
+  utimesSync(join(home, "socket"), 2, 2);
+  const other = namedPeer(home, "other", "socket");
+  await other.intercom.start();
+  assert.notEqual(other.intercom.name, "writer");
+  await other.intercom.close();
+  for (const id of ["first", "reload"]) {
+    const { intercom } = namedPeer(home, id, "socket");
+    await intercom.start();
+    assert.equal(intercom.name, "writer");
+    await intercom.close();
+  }
+});
+
+test("a missing socket leaves only the public id for recovery", async () => {
+  const home = mkdtempSync(join(tmpdir(), "peer-"));
+  const a = namedPeer(home, "first", "socket");
+  await a.intercom.start();
+  await a.intercom.rename({ name: "writer" });
+  await a.intercom.close();
+  const b = namedPeer(home, "other", "socket");
+  const c = namedPeer(home, "first", "socket");
+  unlinkSync(join(home, "socket"));
+  await b.intercom.start();
+  assert.notEqual(b.intercom.name, "writer");
+  await b.intercom.close();
+  await c.intercom.start();
+  assert.equal(c.intercom.name, "writer");
+  await c.intercom.close();
+});
+
+test("receipt failures tell the sender to check with the peer before resending", async () => {
+  const { intercom, client } = setup();
+  await intercom.start();
+  for (const code of ["E_RECEIPT_TIMEOUT", "E_RECEIVER_DISCONNECTED"]) {
+    client.send = async () => ({ id: "sent", delivered: false, delivery: "unknown", code });
+    const result = await intercom.send({ to: peer.name, text: "hello" });
+    assert.equal(result.code, code);
+    assert.match(result.warning, /may have arrived.*ask the peer before resending/i);
+  }
 });

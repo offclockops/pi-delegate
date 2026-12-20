@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { sessionIdFrom, sessionKeyFrom } from "./events-log.mjs";
 
@@ -66,14 +67,22 @@ const VALID_NAME = /^[A-Za-z0-9._-]{1,64}$/;
 const currentPool = () => (process.env[POOL_VAR] ?? "").trim() || "default";
 const generatedPool = () => `pool-${Array.from({ length: 4 }, () => Math.floor(Math.random() * 36).toString(36)).join("")}`;
 
+class NameInUse extends Error {}
+
 // A reload can change the public id, a restart can change the socket. Both
 // keys point to one name so a rename after reload also updates the original id.
 function sessionNames(env) {
   const dir = join(env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "pi-delegate", "intercom-names");
-  const keys = new Set([sessionIdFrom(env), sessionKeyFrom(env)]);
-  keys.delete(null);
-  const ids = [...keys].map((key) => createHash("sha256").update(key).digest("hex"));
-  let owner = ids[0];
+  const hash = (key) => key && createHash("sha256").update(key).digest("hex");
+  const session = hash(sessionIdFrom(env));
+  const socket = env.CLAUDE_CODE_MESSAGING_SOCKET?.trim();
+  const socketId = socket && hash(sessionKeyFrom(env));
+  let owner = session || socketId;
+
+  function modified(path) {
+    try { return statSync(path, { bigint: true }).mtimeNs; }
+    catch { return undefined; }
+  }
 
   function read(file) {
     try { return readFileSync(join(dir, file), "utf8"); }
@@ -81,7 +90,8 @@ function sessionNames(env) {
   }
 
   function write(file, value) {
-    if (read(file) === value) return;
+    // A fresh socket needs a fresh binding even when the public id still matches.
+    if (file !== socketId && read(file) === value) return;
     const tmp = join(dir, randomUUID());
     writeFileSync(tmp, value, { mode: 0o600, flag: "wx" });
     renameSync(tmp, join(dir, file));
@@ -89,7 +99,14 @@ function sessionNames(env) {
 
   return {
     load() {
-      for (const id of ids) {
+      for (const id of [session, socketId]) {
+        if (!id) continue;
+        // A PID in a socket path can recur after the previous session exits.
+        if (id === socketId) {
+          const created = modified(socket);
+          const saved = modified(join(dir, id));
+          if (created === undefined || saved === undefined || created > saved) continue;
+        }
         const key = read(id);
         if (!key || !/^[a-f0-9]{64}$/.test(key)) continue;
         const name = read(`${key}.name`);
@@ -100,9 +117,11 @@ function sessionNames(env) {
       }
     },
     save(name) {
-      if (!owner) return false;
+      const useSocket = socketId && modified(socket) !== undefined;
+      if (!session && !useSocket) return false;
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      for (const id of ids) write(id, owner);
+      if (session) write(session, owner);
+      if (useSocket) write(socketId, owner);
       write(`${owner}.name`, name);
       return true;
     },
@@ -235,7 +254,17 @@ export function createIntercom({
         const saved = names.load();
         const wanted = saved ?? settings.name ?? name;
         const alternative = wanted === fallback ? `claude-${short(randomUUID())}` : fallback;
-        await setName(wanted, Boolean(saved), alternative);
+        // During a reload the previous server may still hold the saved name.
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await setName(wanted, Boolean(saved), alternative);
+            break;
+          } catch (error) {
+            if (!saved || !(error instanceof NameInUse) || attempt === 2) throw error;
+            await delay(200);
+            if (closed || !client.sessionId) return;
+          }
+        }
       } catch (error) {
         nameWarning = error.message;
         announce(`intercom: ${nameWarning}. Connected as ${name}.`);
@@ -305,7 +334,7 @@ export function createIntercom({
       const sessions = await client.listSessions();
       if (sessions.some((s) => s.id !== client.sessionId &&
           [s.id, s.name].some((v) => v?.toLowerCase() === wanted.toLowerCase()))) {
-        throw new Error(`name ${wanted} is already in use in this pool`);
+        throw new NameInUse(`name ${wanted} is already in use in this pool`);
       }
     };
     try {
@@ -443,6 +472,8 @@ export function createIntercom({
         receipt,
         ...(replyDeadline ? { reply_deadline_s: replyDeadline } : {}),
         ...(result?.code ? { code: result.code } : {}),
+        ...(["E_RECEIPT_TIMEOUT", "E_RECEIVER_DISCONNECTED"].includes(result?.code)
+          ? { warning: "The message may have arrived. Ask the peer before resending." } : {}),
         ...(result?.reason ? { reason: result.reason } : {}),
       };
     },

@@ -135,10 +135,11 @@ Use 1–64 ASCII letters, digits, dots, underscores or hyphens. A name that matc
 live name or ID in the pool returns an error. The session keeps its previous name.
 Check `list` for your current name and any warning about restoring it.
 
-The plugin saves the name under the Claude configuration directory. It can recover the
-name after a reload or restart if either the messaging socket key or the public session ID
-still matches. If both change, call `name` again. With neither key, `saved: false` means
-the name lasts only for this running plugin.
+The plugin saves the name under the Claude configuration directory. After a restart it
+uses the public session ID or the same messaging socket to recover the name.
+It ignores missing sockets and sockets newer than the saved record. If neither key
+matches, call `name` again. With no usable key, `saved: false` means the name lasts
+only for this running plugin.
 
 `list` shows `unknown` and a null `idle_s` for Claude peers. The plugin has no signal
 for Claude activity. Older running plugins keep their previous behavior until upgraded.
